@@ -29,77 +29,169 @@ mpl.rcParams['axes.titlesize'] = 11
 
 # ── Leitores ──────────────────────────────────────────────────────────────────
 
+def _parse_gmx_mmpbsa_sections(path, section_titles):
+    """
+    Parser genérico do formato multi-seção do gmx_MMPBSA (-eo/-deo): um
+    título de seção por bloco (ex. "Complex Energy Terms"), seguido de uma
+    linha de cabeçalho "Frame #,COL1,COL2,...,TOTAL", seguida das linhas de
+    dados -- até a próxima seção ou fim do arquivo. Um parser CSV ingênuo
+    (linha 0 = cabeçalho único) trata a 1ª linha do arquivo
+    ("GENERALIZED BORN:"/aspas de citação) como cabeçalho de 1 coluna e
+    empilha as ~4 seções (Complex/Receptor/Ligand/Delta) uma sobre a outra
+    sob essa única chave -- confirmado nesta rodada (primeira vez que o
+    MM-GBSA gerou dados reais para este parser processar): o resultado era
+    a própria coluna "Frame #" sendo lida como se fosse a energia total
+    (serrote 1..N repetido a cada seção), e o "índice do resíduo" da
+    decomposição virava o número do frame.
+    Retorna {nome_da_seção: {coluna: np.array}}.
+    """
+    sections = {}
+    name, header, rows = None, None, []
+
+    def flush():
+        if name and header and rows:
+            arr = np.array(rows)
+            sections[name] = {h: arr[:, i] for i, h in enumerate(header)
+                               if i < arr.shape[1]}
+
+    with open(path) as f:
+        for raw in f:
+            line = raw.strip().strip('"')
+            if not line:
+                continue
+            if line in section_titles:
+                flush()
+                name, header, rows = section_titles[line], None, []
+                continue
+            if name and header is None and line.startswith('Frame'):
+                header = [h.strip() for h in line.split(',')]
+                continue
+            if name and header is not None:
+                parts = line.split(',')
+                if len(parts) == len(header):
+                    try:
+                        rows.append([float(x) for x in parts])
+                    except ValueError:
+                        pass
+    flush()
+    return sections
+
+
 def load_mmgbsa_csv(path):
     """
-    Lê CSV do gmx_MMPBSA. Retorna dict {colname: np.array} ou None.
-    Tolerante a diferentes versões do gmx_MMPBSA (nomes de colunas variáveis).
+    Lê mmgbsa_results.csv (-eo do gmx_MMPBSA): 4 seções (Complex/Receptor/
+    Ligand/Delta Energy Terms). Usa a seção Delta -- o ΔG real
+    complexo-receptor-ligante por frame, o mesmo número reportado em
+    FINAL_RESULTS_MMGBSA.dat -- não os termos absolutos do complexo
+    isolado (centenas/milhares de kcal/mol, não interpretáveis como
+    energia de ligação).
     """
     if not path or not os.path.exists(path):
         return None
+    titles = {
+        'Complex Energy Terms':  'Complex',
+        'Receptor Energy Terms': 'Receptor',
+        'Ligand Energy Terms':   'Ligand',
+        'Delta Energy Terms':    'Delta',
+    }
     try:
-        with open(path) as f:
-            lines = [l.rstrip() for l in f
-                     if l.strip() and not l.startswith('#')]
-        if len(lines) < 2:
-            return None
-        header = [h.strip() for h in lines[0].split(',')]
-        rows = []
-        for ln in lines[1:]:
-            try:
-                rows.append([float(x) for x in ln.split(',')])
-            except ValueError:
-                pass
-        if not rows:
-            return None
-        arr = np.array(rows)
-        return {h: arr[:, i] for i, h in enumerate(header)
-                if i < arr.shape[1]}
+        sections = _parse_gmx_mmpbsa_sections(path, titles)
     except Exception as e:
         sys.stderr.write(f"[AVISO] Erro ao ler {path}: {e}\n")
         return None
+    delta = sections.get('Delta')
+    if not delta or 'TOTAL' not in delta:
+        return None
+    return delta
 
 
 def load_decomp_csv(path):
     """
-    Lê CSV de decomposição por resíduo do gmx_MMPBSA.
-    Retorna dict com chaves 'res_id', 'res_name', 'total' (arrays).
+    Lê decomp_results.csv (-deo, idecomp com print_res): 3 seções
+    (Complex/Receptor/Ligand), SEM seção Delta pronta -- ao contrário do
+    -eo, o gmx_MMPBSA não escreve a decomposição por resíduo já subtraída
+    neste CSV. A seção Complex inclui resíduos dos dois lados da interface
+    (prefixo "R:"/"L:" no nome "R:A:VAL:36"/"L:B:ARG:272"), então a
+    contribuição real por resíduo é
+        Delta(res,frame) = Complex(res,frame).TOTAL - Isolado(res,frame).TOTAL
+    casando por (Frame #, Residue), onde "Isolado" é a seção Receptor
+    (resíduos "R:") ou Ligand (resíduos "L:"). Sem essa subtração o painel
+    mostrava a energia ABSOLUTA do resíduo isolado dentro do complexo
+    (dezenas/centenas de kcal/mol, nada a ver com força de ligação).
+    Retorna dict com 'label' (str curto), 'resnum', 'total' (média sobre
+    frames), 'std'.
     """
     if not path or not os.path.exists(path):
         return None
+    titles = {'Complex:': 'Complex', 'Receptor:': 'Receptor', 'Ligand:': 'Ligand'}
+    sections = {'Complex': {}, 'Receptor': {}, 'Ligand': {}}
+    name, header = None, None
     try:
         with open(path) as f:
-            lines = [l.rstrip() for l in f
-                     if l.strip() and not l.startswith('#')]
-        if len(lines) < 2:
-            return None
-        header = [h.strip() for h in lines[0].split(',')]
-        res_ids, res_names, rows = [], [], []
-        for ln in lines[1:]:
-            parts = [p.strip() for p in ln.split(',')]
-            if len(parts) < 3:
-                continue
-            try:
-                res_ids.append(int(parts[0]))
-                res_names.append(parts[1] if len(parts) > 1 else '?')
-                rows.append([float(x) for x in parts[2:] if x])
-            except (ValueError, IndexError):
-                pass
-        if not rows:
-            return None
-        max_cols = max(len(r) for r in rows)
-        arr = np.array([r + [np.nan] * (max_cols - len(r)) for r in rows])
-        # Coluna TOTAL é a última coluna numérica
-        total = np.nansum(arr, axis=1) if arr.shape[1] > 1 else arr[:, 0]
-        return {
-            'res_id':   np.array(res_ids),
-            'res_name': res_names,
-            'total':    total,
-            'data':     arr,
-            'header':   header[2:],
-        }
+            for raw in f:
+                line = raw.strip().strip('"')
+                if not line:
+                    continue
+                if line in titles:
+                    name, header = titles[line], None
+                    continue
+                if name and header is None and line.startswith('Frame'):
+                    header = [h.strip() for h in line.split(',')]
+                    continue
+                if name and header is not None:
+                    parts = [p.strip() for p in line.split(',')]
+                    if len(parts) != len(header):
+                        continue
+                    try:
+                        frame   = int(float(parts[0]))
+                        residue = parts[1]
+                        total   = float(parts[-1])
+                    except (ValueError, IndexError):
+                        continue
+                    sections[name][(frame, residue)] = total
     except Exception as e:
         sys.stderr.write(f"[AVISO] Erro ao ler decomp {path}: {e}\n")
         return None
+
+    complex_ = sections['Complex']
+    if not complex_:
+        return None
+
+    def isolated_section(residue):
+        if residue.startswith('R:'):
+            return sections['Receptor']
+        if residue.startswith('L:'):
+            return sections['Ligand']
+        return None
+
+    per_residue = {}
+    for (frame, residue), c_total in complex_.items():
+        iso_section = isolated_section(residue)
+        iso_total = iso_section.get((frame, residue)) if iso_section else None
+        if iso_total is None:
+            continue
+        per_residue.setdefault(residue, []).append(c_total - iso_total)
+
+    if not per_residue:
+        return None
+
+    def resnum(residue):
+        try:
+            return int(residue.split(':')[-1])
+        except ValueError:
+            return 0
+
+    def short_label(residue):
+        parts = residue.split(':')
+        return f"{parts[0]}:{parts[2]}{parts[3]}" if len(parts) >= 4 else residue
+
+    residues = sorted(per_residue.keys(), key=resnum)
+    return {
+        'label':  [short_label(r) for r in residues],
+        'resnum': np.array([resnum(r) for r in residues]),
+        'total':  np.array([np.mean(per_residue[r]) for r in residues]),
+        'std':    np.array([np.std(per_residue[r])  for r in residues]),
+    }
 
 
 # ── Interpretação biológica ────────────────────────────────────────────────────
@@ -214,10 +306,15 @@ def plot_decomp_bar(ax, decomp):
         _missing(ax, "(decomposição não disponível)")
         return
     totals = decomp['total']
+    x = np.arange(len(totals))
     colors = ['darkred' if v < 0 else 'steelblue' for v in totals]
-    ax.bar(decomp['res_id'], totals, color=colors, alpha=0.8, width=0.9)
+    ax.bar(x, totals, color=colors, alpha=0.8, width=0.9)
     ax.axhline(0, color='black', lw=0.8)
-    ax.set_xlabel("Resíduo")
+    step = max(1, len(x) // 20)
+    ax.set_xticks(x[::step])
+    ax.set_xticklabels([decomp['label'][i] for i in x[::step]],
+                        rotation=90, fontsize=6)
+    ax.set_xlabel("Resíduo (interface, ≤6 Å do ligante)")
     ax.set_ylabel("ΔG contribuição (kcal/mol)")
     ax.set_title("Decomposição por Resíduo\n"
                  "(vermelho = favorável, azul = desfavorável)")
@@ -231,7 +328,7 @@ def plot_hotspots(ax, decomp, top_n=10):
     totals = decomp['total']
     order  = np.argsort(totals)
     idx    = order[:min(top_n, len(order))]
-    labels = [f"{decomp['res_name'][i]}{decomp['res_id'][i]}" for i in idx]
+    labels = [decomp['label'][i] for i in idx]
     vals   = totals[idx]
     colors = ['darkred' if v < 0 else 'navy' for v in vals]
     ax.barh(range(len(idx)), vals, color=colors, alpha=0.85)
@@ -311,7 +408,7 @@ def main():
         order = np.argsort(decomp['total'])
         for i in order[:10]:
             if abs(decomp['total'][i]) > 0.5:
-                lines.append(f"  {decomp['res_name'][i]}{decomp['res_id'][i]:4d}"
+                lines.append(f"  {decomp['label'][i]:12s}"
                               f"  {decomp['total'][i]:+.3f} kcal/mol")
 
     # Lê estabilidade se disponível
