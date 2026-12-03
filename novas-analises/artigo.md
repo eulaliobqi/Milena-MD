@@ -423,3 +423,378 @@ por `novas-analises/scripts/diagnose_pose_divergence.py`, sobre os PDBs
 em `novas-analises/diagnostico_divergencia_pose/`; render/figura
 arquivados em `figuras/arquivo_divergencia_haddock_boltz/` (fora da
 numeração deste artigo).
+
+---
+
+# Bloco 2 — Dinâmica molecular em triplicata (CHARMM36) e estimativa de energia livre de ligação (MM-GBSA)
+
+*Continuação direta do Bloco 1: estrutura de partida = pose Boltz-2
+`model_0` de cada sistema (seção 2.7), já protonada em pH 8,2 (seção
+1.6). Primeira vez que o pipeline de produção do grupo (`Milena-MD`)
+roda o campo de força **CHARMM36** — todas as rodadas anteriores
+(DN773/DN1441/DN1937/DN2954-GORE12T original) usaram AMBER99SB-ILDN;
+correções de infraestrutura descobertas nesta migração (nomenclatura de
+resíduo, inclusão relativa de força de campo externa, `vdwtype`,
+estabilidade do 2º estágio de minimização, e o próprio MM-GBSA, que
+nunca havia produzido um resultado real em nenhuma rodada anterior do
+grupo) estão documentadas nos comentários dos módulos citados na seção
+3 abaixo, não repetidas aqui em prosa.*
+
+## 3. Material e Métodos
+
+### 3.1 Sistema de simulação e campo de força
+
+Estrutura de partida: pose Boltz-2 `model_0` protonada em pH 8,2 (Bloco
+1), para os dois sistemas (DN2954×GORE1-2T, 21 aa; DN2954×GORE1-2T(GGS)3,
+75 aa). Campo de força **CHARMM36-feb2026** (proteína) +
+**CGenFF 5.0** (parâmetros genéricos, disponíveis mas não exercidos —
+nenhum dos dois ligantes é peptídeo não-canônico), topologia gerada com
+`pdb2gmx` (GROMACS). Água **TIP3P** (`spc216.gro`), caixa cúbica com
+2,0 nm de margem mínima até a borda (`editconf -bt cubic -d 2.0`).
+Neutralização e força iônica com **K⁺/Cl⁻ a 0,10 M** (`genion -pname K
+-nname CL -neutral -conc 0.10`) — cátion K⁺ escolhido por refletir a
+hemolinfa de inseto (dominada por K⁺), diferente do Na⁺ convencional
+para sistemas de mamífero; concentração no extremo inferior da faixa
+0,10–0,15 M usada na literatura para intestino médio de lepidóptero
+(mesmo racional de pH 8,2 da seção 1.6).
+
+Motor de simulação: **GROMACS 2025.4** (build conda-forge
+`gmx_mpi`, CUDA+OpenMPI), executado com `mpirun -np 1` (1 rank MPI + 16
+threads OpenMP) e offload de GPU (`-nb gpu -pme gpu -bonded gpu`) em
+RTX 5070 Ti. Eletrostática de longo alcance por **PME** (`rcoulomb =
+1,2 nm`). Van der Waals com **Force-switch** (`rvdw-switch = 1,0 nm`,
+`rvdw = 1,2 nm`, sem correção de dispersão de longo alcance), protocolo
+exigido pelo CHARMM36 — diferente do `Cut-off` simples usado nas
+rodadas AMBER anteriores do grupo. Restrição de ligações
+`h-bonds` via **LINCS**, permitindo `dt = 2 fs`.
+
+### 3.2 Minimização de energia e equilíbrio
+
+**Minimização** em dois estágios de *steepest descent* (`integrator =
+steep`): estágio 1 até `emtol = 1000 kJ/mol/nm` ou 50.000 passos
+(remoção de choques estéreos graves); estágio 2, a partir da saída do
+1º, até `emtol = 100` (refinamento). `cg` (gradiente conjugado) foi
+tentado no 2º estágio e **falhou em produção**
+(`The coordinates could not be constrained` — GROMACS: `cg` não sabe
+reduzir o passo quando o SETTLE da água falha a restringir, ao
+contrário de `steep`); como o sistema é sempre solvatado, `steep` de
+novo com `emtol` mais apertado foi adotado no lugar.
+
+**Equilíbrio NVT** (200 ps, `dt = 2 fs`, 100.000 passos): restrição de
+posição do soluto (`define = -DPOSRES`), velocidades iniciais geradas
+aleatoriamente por réplica (`gen-vel = yes`, `gen-seed = -1` — semente
+distinta a cada réplica, fonte da divergência entre r1/r2/r3),
+termostato **V-rescale** (`tau-t = 0,1 ps`, `ref-t = 300 K`), sem
+acoplamento de pressão.
+
+**Equilíbrio NPT** (500 ps, 250.000 passos): mesma restrição de
+posição e termostato, acoplamento de pressão **Berendsen** isotrópico
+(`tau-p = 2,0 ps`, `ref-p = 1,0 bar`, `compressibility = 4,5×10⁻⁵
+bar⁻¹`) — barostato apropriado para equilíbrio inicial (mais estável,
+não gera a pressão termodinamicamente correta), substituído por
+Parrinello-Rahman na produção (seção 3.3).
+
+### 3.3 Produção (200 ns × 3 réplicas, por sistema)
+
+**200 ns** por réplica (`dt = 2 fs`, 100×10⁶ passos), sem restrição de
+posição (`continuation = yes`, retomando do NPT), termostato V-rescale
+(mesmos parâmetros), barostato **Parrinello-Rahman** isotrópico (`tau-p
+= 2,0 ps`, `ref-p = 1,0 bar`) — apropriado para produção por gerar o
+ensemble NPT termodinamicamente correto. Coordenadas comprimidas
+gravadas a cada 10 ps (`nstxout-compressed = 5000`). **Três réplicas
+independentes por sistema** (não uma única trajetória de 600 ns),
+divergindo apenas na semente de velocidade do NVT — desenho escolhido
+para poder separar sinal reprodutível de ruído estocástico de uma
+única trajetória, decisão já antecipada na ressalva da seção 2.7 sobre
+a conformação livre do GORE1-2T curto. Checkpoint (`-cpi md.cpt`)
+permite retomada exata em caso de interrupção, sem perder passos já
+computados.
+
+### 3.4 Análises de trajetória
+
+Para cada réplica: RMSD de backbone e do peptídeo ligante (`gmx rms`,
+após ajuste de translação/rotação pelo backbone do receptor), RMSF
+por resíduo (`gmx rmsf`), raio de giro do complexo (`gmx gyrate`),
+contatos receptor–ligante a <0,4 nm e ligações de hidrogênio
+receptor–ligante (`gmx hbond`), SASA do receptor e do peptídeo
+separadamente (`gmx sasa`), e a geometria da tétrade catalítica
+His79/Asp126/Ser222/Asp216 ao longo do tempo — mesmos 4 resíduos e
+mesmo racional geométrico da checagem estática do Bloco 1 (seção 1.5),
+agora como distância mínima por *frame* em vez de uma única pose.
+Painel por réplica (`bin/plot_results.py`): traço bruto + média móvel
+(janela de 5 ns) + banda ±1 DP, mesmo estilo em todas as métricas.
+
+### 3.5 Figuras de comportamento médio entre as 3 réplicas (novo nesta etapa)
+
+Além do painel por réplica (seção 3.4), cada métrica de série temporal
+foi combinada nas 3 réplicas de um mesmo sistema numa única figura —
+motivado por esta ser a primeira vez que o pipeline de produção do
+grupo compara réplicas lado a lado em vez de reportá-las
+separadamente. As 3 réplicas de um mesmo sistema correm sobre grade de
+tempo idêntica (confirmado: 20.001 pontos, 0–200 ns, `dt = 10 ps` por
+frame de análise, nas 6 réplicas dos 2 sistemas), o que permite média
+ponto-a-ponto sem interpolação. Script próprio
+(`scripts/plot_triplicata_media.py`): sobrepõe as 3 réplicas
+(linhas finas, uma cor cada) à média entre réplicas (linha grossa) ±
+desvio-padrão **entre réplicas** (banda sombreada) — distinto da banda
+±DP *temporal* (dentro de uma réplica) do painel por réplica da seção
+3.4. RMSF usa média±DP por resíduo (em vez de série temporal); a
+tétrade usa a mesma lógica de distância mínima da seção 3.4, cruzando
+réplicas em vez de tempo.
+
+### 3.6 Estimativa de energia livre de ligação (MM-GBSA)
+
+Energia livre de ligação por **MM-GBSA** com **gmx_MMPBSA versão
+1.5.0.3** (Valdés-Tresanco et al. 2021), modelo generalized-Born
+**igb=2** (Onufriev, Bashford & Case 2004), `saltcon = 0,10 M`
+(consistente com a concentração iônica da simulação, seção 3.1),
+`PBRadii=3` (`mbondi2`) — escolha não-default para topologia CHARMM36:
+o conjunto de raios nativo do CHARMM (`charmm_radii`) casa por nome de
+átomo em estilo CHARMM/PSF (ex. `HT1`/`HT2`/`HT3`), mas o `pdb2gmx` do
+GROMACS gera nomes diferentes para o mesmo átomo (ex. `H1`/`H2`/`H3`);
+sem correção, quase metade dos hidrogênios fica sem raio atribuído e
+`EGB`/`GSOLV`/`TOTAL` saem `NaN` silenciosamente (`gmx_MMPBSA` termina
+com código de saída 0, sem aviso). `mbondi2` define raio por elemento e
+pelo tipo do átomo pesado ligado ao hidrogênio, não por nome, e é o
+conjunto de raios documentado como par de `igb=2`; mesma escolha já
+em uso no projeto irmão `tatiane-MD`, por outro motivo (ligante CGenFF
+sem entrada em `charmm_radii`).
+
+**Seleção de frames:** a fase estável de cada réplica foi detectada a
+partir do RMSD de backbone por janela deslizante de desvio-padrão
+(`bin/stability_filter.py` — início do platô = 1º ponto onde o DP
+local cai abaixo de 15% do DP global por ≥3 janelas consecutivas de 5
+ns; nunca descarta menos que os 30% iniciais da trajetória mesmo se a
+detecção falhar). Dentro da janela estável, ~150 frames-alvo
+amostrados uniformemente (`interval` calculado para cobrir a janela
+inteira, não só o início) — resultando em 145–146 frames por réplica
+nas 6 réplicas avaliadas (Tabela 3). Decomposição por resíduo
+(`idecomp=2`) restrita aos resíduos a ≤6 Å do ligante
+(`print_res="within 6"`), evitando decompor os 235 resíduos inteiros do
+receptor sem necessidade.
+
+Correção adicional de nomenclatura: o campo CHARMM36-feb2026 nomeia o
+íon de potássio como `K` puro na seção `[ molecules ]` do `.top`, mas
+`gmx_MMPBSA` só reconhece `POT`/`K+` para excluir o íon da topologia do
+complexo — uma cópia do `.top` com essa renomeação pontual (sem alterar
+parâmetros reais) evita a falha `index has fewer atoms than the
+topology`.
+
+---
+
+## 4. Resultados
+
+### 4.1 As duas triplicatas completaram sem falhas, primeira execução real do CHARMM36 e do MM-GBSA no pipeline do grupo
+
+As 6 réplicas (3 por sistema) completaram os 200 ns de produção e toda
+a análise a jusante sem falha (63/63 tarefas Nextflow por triplicata,
+0 erros), incluindo o MM-GBSA — que em nenhuma das 4 rodadas AMBER
+anteriores do grupo (DN773/DN1441/DN1937/DN2954-GORE12T original) havia
+produzido um resultado numérico real (todas retornavam o placeholder de
+falha `No results`, por indireção dupla de ambiente conda; seção 3.6).
+
+### 4.2 Estabilidade estrutural: a triplicata GORE1-2T é mais estável e converge mais cedo que a GGS3
+
+RMSD de backbone médio global: **GORE1-2T 0,157 ± 0,012 nm** vs.
+**GORE1-2T(GGS)3 0,376 ± 0,030 nm** — cerca de 2,4× maior no sistema
+com o peptídeo maior (Fig. 7 vs. Fig. 8), consistente com um peptídeo
+de 75 aa (com espaçadores flexíveis `(GGS)3`) explorando mais espaço
+conformacional que o peptídeo curto de 21 aa. O mesmo padrão aparece no
+início da fase estável detectada pelo filtro de estabilidade (Tabela
+3): as 3 réplicas GORE1-2T estabilizam já aos 60 ns (70% da trajetória
+usável, 140 ns), enquanto a GGS3 leva mais tempo e é menos uniforme
+entre réplicas (r2/r3 estabilizam aos 60 ns como o outro sistema, mas
+r1 só aos 113,31 ns — 43% da trajetória usável, 86,7 ns). RMSD do
+peptídeo ligante segue a mesma direção (GORE1-2T 0,287 ± 0,019 nm;
+GGS3 0,566 ± 0,055 nm), e o raio de giro do complexo é maior e mais
+variável na GGS3 (1,861 ± 0,011 nm vs. 1,715 ± 0,005 nm), como esperado
+do ligante maior. RMSF por resíduo (Fig. 7/8, painel 2) mostra em
+ambos os sistemas um receptor rígido (<0,2 nm na maior parte da
+sequência) e um peptídeo consideravelmente mais móvel — a GGS3
+apresenta um pico de RMSF >1,0 nm na região do primeiro espaçador
+`(GGS)3`, ausente por construção no GORE1-2T (sem espaçador).
+
+### 4.3 A interface receptor–peptídeo permanece estável nas duas triplicatas, com magnitude diferente
+
+Número médio de contatos <0,4 nm: GORE1-2T 720,7 ± 43,7 átomos, GGS3
+681,9 ± 54,4 — comparáveis em magnitude apesar da diferença de tamanho
+do peptídeo, indicando que a interface de contato não escala
+linearmente com o comprimento do ligante (esperado: só uma fração do
+peptídeo de 75 aa está de fato na interface a qualquer momento). Pontes
+de hidrogênio receptor–peptídeo: GORE1-2T 6,8 ± 0,9, GGS3 8,0 ± 1,0 —
+a GGS3 mantém, em média, mais uma ponte de hidrogênio que o GORE1-2T ao
+longo da trajetória. SASA do peptídeo (proporcional ao seu tamanho,
+não comparável diretamente entre sistemas): GORE1-2T 27,3 ± 0,5 nm²,
+GGS3 47,2 ± 1,0 nm². Nenhuma das duas trajetórias mostra sinal de
+dissociação completa (contatos e pontes de hidrogênio nunca colapsam a
+zero em nenhuma réplica, Fig. 7/8, painéis 3–5).
+
+### 4.4 A tétrade catalítica permanece próxima do peptídeo nas duas triplicatas, com uma exceção consistente (Asp126)
+
+Das 4 distâncias mínimas monitoradas (His79, Asp126, Ser222, Asp216;
+Fig. 7/8, painel 6), 3 permanecem bem abaixo do limiar de 0,5 nm nas
+duas triplicatas (His79, Ser222, Asp216: 0,19–0,34 nm em média,
+consistente entre os dois sistemas). **Asp126 é sistematicamente a
+distância mais longa nos dois sistemas** — 0,475 ± 0,04 nm no GORE1-2T
+(abaixo do limiar, mas por pouco) e 0,527 ± 0,09 nm na GGS3 (o único
+caso, entre as 8 combinações sistema×resíduo, a cruzar o limiar de 0,5
+nm). Não é uma tétrade cataliticamente rompida — é o mesmo padrão já
+descrito na checagem estática do Bloco 1 (seção 2.3): Asp126, no fundo
+do bolsão S1, interage com a cadeia lateral do resíduo P1 do peptídeo,
+não faz contato direto obrigatório com o peptídeo inteiro, e sua
+distância maior (com incerteza mais alta na GGS3, onde o peptídeo é
+mais móvel) é consistente com essa geometria, não um artefato de MD.
+
+### 4.5 MM-GBSA: ligação favorável nos dois sistemas, com hotspots de origem distinta e um resíduo receptor comum às 6 réplicas
+
+**ΔG bind médio (MM-GBSA, GB, ~145 frames/réplica cobrindo a janela
+estável): Tabela 3, Fig. 9.** Ambos os sistemas classificam como
+"forte inibidor" nas 3 réplicas. GORE1-2T tem ΔG mais negativo e mais
+consistente entre réplicas (−55,3 a −63,9 kcal/mol) que a GGS3 (−39,7 a
+−53,1 kcal/mol) — direção oposta à do PRODIGY no Bloco 1 (seção 2.6,
+GGS3 levemente mais favorável), lembrando que os dois métodos não são
+comparáveis em magnitude nem premissa (PRODIGY: contatos de interface,
+pose única, sem solvente explícito; MM-GBSA: energia de campo de força
++ solvatação implícita, média sobre a trajetória de produção real).
+
+**Origem dos hotspots difere sistematicamente entre os dois sistemas.**
+No GORE1-2T, os resíduos mais favoráveis por decomposição de energia
+são todos do **receptor** e reprodutíveis nas 3 réplicas: Ala217
+(−2,55 a −2,68 kcal/mol em todas as réplicas — a interação mais
+favorável de qualquer resíduo em qualquer uma das 6 réplicas dos 2
+sistemas), Gly241 (−1,84 a −2,46) e Gly239 (−0,69 a −0,98); Glu240
+aparece em 2 das 3 réplicas. Na GGS3, os hotspots dominantes vêm do
+**ligante** — uma série de glicinas dos próprios espaçadores `(GGS)3`
+(Gly280, Gly286, Gly289, Gly292, Gly310, todas com |ΔG| >3,5 kcal/mol
+e presentes nas 3 réplicas) e Ser317 (também nas 3 réplicas) — mas
+**Ala217 do receptor recorre também nas 3 réplicas da GGS3**
+(−2,26 a −2,33 kcal/mol), o único resíduo favorável comum às 6
+réplicas dos 2 sistemas. Interpretação: Ala217 é um ponto de ancoragem
+do receptor conservado entre os dois peptídeos-alvo, enquanto o peso
+energético adicional do ligante GGS3 vem do próprio material dos
+espaçadores glicina/serina inseridos por desenho, não de um novo modo
+de ligação do núcleo VLRVLK repetido.
+
+### 4.6 Síntese Bloco 2
+
+Os dois sistemas completam 200 ns × 3 réplicas em CHARMM36 sem
+instabilidade estrutural que sugira dissociação, mantêm a tétrade
+catalítica geometricamente coerente com a checagem estática do Bloco 1
+(mesma exceção pontual e já explicada, Asp126/S1), e mostram ligação
+favorável por MM-GBSA nos dois casos — GORE1-2T com sinal mais forte e
+mais reprodutível entre réplicas, GGS3 mais fraco e mais variável, mas
+sempre favorável e nunca compatível com dissociação na janela simulada.
+O achado mais informativo para desenho de peptídeo é o de resíduo
+único: **Ala217 do receptor é o hotspot favorável mais forte e mais
+consistente em todas as 6 réplicas avaliadas**, um ponto de ancoragem
+candidato a preservar em qualquer otimização futura do peptídeo,
+independente do espaçador usado.
+
+---
+
+## Legendas das figuras — Bloco 2
+
+Mesmo padrão de proveniência do Bloco 1 (seção "Legendas das figuras"
+acima); dados brutos por réplica em
+`novas-analises/DN2954-GORE1-2T{,-GGS3}/md/{analise_triplicata_raw,mmgbsa_triplicata}/`.
+
+**Fig. 7 — MD triplicata DN2954×GORE1-2T (200 ns, pH 8,2, CHARMM36):
+comportamento médio das 3 réplicas.** RMSD de backbone e do peptídeo,
+RMSF por resíduo, raio de giro, contatos e pontes de hidrogênio
+receptor–peptídeo, SASA (receptor e peptídeo), distâncias à tétrade
+catalítica — linhas finas = réplicas individuais (média móvel de 5 ns);
+linha grossa + banda = média ± DP **entre réplicas**. Gerada por
+`scripts/plot_triplicata_media.py`.
+
+**Fig. 8 — MD triplicata DN2954×GORE1-2T(GGS)3 (200 ns, pH 8,2,
+CHARMM36): comportamento médio das 3 réplicas.** Mesmos painéis e
+convenções da Fig. 7.
+
+**Fig. 9 — Energia livre de ligação (MM-GBSA) por réplica, nos dois
+sistemas.** gmx_MMPBSA 1.5.0.3, GB (igb=2), ~145–146 frames/réplica
+cobrindo a janela estável de cada trajetória (Tabela 3). Barras de erro
+= DP entre frames dentro da réplica (não entre réplicas).
+
+## Tabela 3 — Estabilidade e MM-GBSA por réplica
+
+| Sistema | Réplica | Início fase estável (ns) | Janela estável (ns, % traj.) | Frames MM-GBSA | ΔG bind MM-GBSA (kcal/mol) |
+|---|---|---:|---:|---:|---:|
+| GORE1-2T | r1 | 60,0 | 140,0 (70%) | 145 | −55,34 ± 6,07 |
+| GORE1-2T | r2 | 60,0 | 140,0 (70%) | 145 | −63,88 ± 7,47 |
+| GORE1-2T | r3 | 60,0 | 140,0 (70%) | 145 | −55,17 ± 5,34 |
+| GORE1-2T(GGS)3 | r1 | 113,3 | 86,7 (43%) | 145 | −53,08 ± 9,47 |
+| GORE1-2T(GGS)3 | r2 | 60,0 | 140,0 (70%) | 146 | −40,03 ± 8,17 |
+| GORE1-2T(GGS)3 | r3 | 60,0 | 140,0 (70%) | 146 | −39,71 ± 8,18 |
+
+*Início da fase estável e janela estável: `bin/stability_filter.py`
+sobre o RMSD de backbone (seção 3.6); frames e ΔG bind: `gmx_MMPBSA`
+sobre a janela estável de cada réplica (seção 3.6). ΔG bind ± DP entre
+frames dentro da réplica (não entre réplicas — ver Fig. 9 para a
+comparação entre réplicas).*
+
+## Referências (Bloco 2, adicionais ao Bloco 1)
+
+Abraham, M. J. et al. GROMACS: High performance molecular simulations
+through multi-level parallelism from laptops to supercomputers.
+*SoftwareX* **1–2**, 19–25 (2015).
+
+Best, R. B. et al. Optimization of the additive CHARMM36 protein force
+field targeting improved sampling of the backbone φ, ψ and side-chain
+χ1 and χ2 dihedral angles. *J. Chem. Theory Comput.* **8**, 3257–3273
+(2012).
+
+Vanommeslaeghe, K. et al. CHARMM general force field: A force field
+for drug-like molecules compatible with the CHARMM all-atom additive
+biological force fields. *J. Comput. Chem.* **31**, 671–690 (2010).
+
+Jorgensen, W. L., Chandrasekhar, J., Madura, J. D., Impey, R. W. &
+Klein, M. L. Comparison of simple potential functions for simulating
+liquid water. *J. Chem. Phys.* **79**, 926–935 (1983).
+
+Hess, B., Bekker, H., Berendsen, H. J. C. & Fraaije, J. G. E. M. LINCS:
+A linear constraint solver for molecular simulations. *J. Comput.
+Chem.* **18**, 1463–1472 (1997).
+
+Essmann, U. et al. A smooth particle mesh Ewald method. *J. Chem.
+Phys.* **103**, 8577–8593 (1995).
+
+Bussi, G., Donadio, D. & Parrinello, M. Canonical sampling through
+velocity rescaling. *J. Chem. Phys.* **126**, 014101 (2007).
+
+Parrinello, M. & Rahman, A. Polymorphic transitions in single
+crystals: A new molecular dynamics method. *J. Appl. Phys.* **52**,
+7182–7190 (1981).
+
+Valdés-Tresanco, M. S., Valdés-Tresanco, M. E., Valiente, P. A. &
+Moreno, E. gmx_MMPBSA: A New Tool to Perform End-State Free Energy
+Calculations with GROMACS. *J. Chem. Theory Comput.* **17**,
+6281–6291 (2021).
+
+Onufriev, A., Bashford, D. & Case, D. A. Exploring protein native
+states and large-scale conformational changes with a modified
+generalized Born model. *Proteins* **55**, 383–394 (2004).
+
+## Reprodutibilidade — Bloco 2
+
+Pipeline Nextflow: `main.nf` (`-profile local,conda`), módulos
+`modules/local/{minimization,nvt,npt,production,analyses_triad,
+mmgbsa_robust,mmgbsa_interpret,fe_rerun,fe_interpret,plot,clustering,
+prolif_fingerprint}`. Comando de lançamento (idêntico para os dois
+sistemas, troca só `--input`):
+`nextflow run main.nf -profile local,conda --input
+assets/samplesheet_dn2954_gore12t{,_ggs3}_boltz2_triplicata.csv --pH
+8.2 --time_ns 200 --forcefield charmm36-feb2026_cgenff-5.0
+--forcefield_dir <path>/ff/charmm36-feb2026_cgenff-5.0.ff --water
+tip3p`. Saída bruta no servidor:
+`~/gromacs/results/dn2954-gore12t{,-ggs3}-boltz2-r{1,2,3}/`. Dados
+sincronizados localmente (raw `.xvg` por réplica + resumos MM-GBSA):
+`novas-analises/DN2954-GORE1-2T{,-GGS3}/md/{analise_triplicata_raw,
+analise_triplicata,mmgbsa_triplicata}/`. Figura de comportamento médio
+entre réplicas: `novas-analises/scripts/plot_triplicata_media.py` →
+`novas-analises/DN2954-GORE1-2T{,-GGS3}/md/analise_triplicata_media/`
+(Fig. 7, 8 deste artigo = `painel_triplicata_media.png` de cada
+sistema). Fig. 9: `novas-analises/scripts/make_fig9_mmgbsa_bind.py`.
+Filtro de estabilidade: `bin/stability_filter.py`. Detalhe completo dos
+bugs de infraestrutura corrigidos na migração para CHARMM36 e no
+MM-GBSA (nunca funcional em rodadas anteriores do grupo): comentários
+de cabeçalho de `modules/local/{minimization,mmgbsa_robust}/main.nf`.

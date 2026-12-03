@@ -1,0 +1,46 @@
+{
+  "notice": "Export completed with explicit settings. This report does not establish visual, accessibility, scientific-integrity, or journal-submission compliance.",
+  "outputs": [
+    {
+      "format": "pdf",
+      "kind": "vector-container",
+      "path": "C:\\Users\\eulal\\.claude\\Milena-MD\\novas-analises\\figuras\\fig9_mmgbsa_bind.pdf",
+      "size_bytes": 31750
+    },
+    {
+      "format": "png",
+      "kind": "raster",
+      "path": "C:\\Users\\eulal\\.claude\\Milena-MD\\novas-analises\\figuras\\fig9_mmgbsa_bind.png",
+      "size_bytes": 76269
+    }
+  ],
+  "provenance": {
+    "method": "gmx_MMPBSA 1.5.0.3, GB (igb=2), PBRadii=3 (mbondi2), saltcon=0,10 M, ~145-146 frames/replica (janela estavel da trajetoria, ver Metodos 3.6)",
+    "raw_data": "novas-analises/{DN2954-GORE1-2T,DN2954-GORE1-2T-GGS3}/md/mmgbsa_triplicata/mmgbsa_summary_r{1,2,3}.txt",
+    "transformations": [
+      "nenhuma alem da leitura direta de DeltaGbind (media +- SD) por replica"
+    ]
+  },
+  "schema_version": "1.0",
+  "settings": {
+    "bbox_inches": null,
+    "dpi": 600.0,
+    "facecolor": "white",
+    "figure_size_inches": [
+      4.330708661417323,
+      2.677165354330709
+    ],
+    "font_mode": "truetype",
+    "formats": [
+      "pdf",
+      "png"
+    ],
+    "pad_inches": 0.1,
+    "transparent": false
+  },
+  "versions": {
+    "matplotlib": "3.10.9",
+    "pillow": "12.2.0"
+  },
+  "warnings": []
+}
