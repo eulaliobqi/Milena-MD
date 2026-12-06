@@ -1,0 +1,39 @@
+=== Resultado MM-GBSA: dn2954-gore12t-ggs3-boltz2-r2 — DM 200 ns @ pH 8.2 [MM-GBSA] ===
+
+ΔGbind (média)   : -40.032 kcal/mol
+ΔGbind (±SD)     : ±8.170 kcal/mol
+ΔGbind (±SEM)    : ±0.676 kcal/mol
+N frames          : 146
+Classificação     : FORTE INIBIDOR
+
+Componentes energéticas (média ± DP):
+  Van der Waals         :  -78.607 ± 7.528 kcal/mol
+  Eletrostática         : -342.137 ± 47.152 kcal/mol
+  Solvat. GB            :  392.080 ± 46.640 kcal/mol
+  SASA não-polar        :  -11.367 ± 1.273 kcal/mol
+
+Interpretação biológica:
+  Evidência de ligação significativa. Potencial bioinseticida.
+  Peptídeo LALAK mostra afinidade pela tripsina digestiva.
+
+Hotspots (|ΔG| > 0.5 kcal/mol): 39 resíduos
+  L:GLY313      -6.136 kcal/mol
+  L:GLY316      -6.111 kcal/mol
+  L:GLY289      -5.588 kcal/mol
+  L:GLY292      -5.410 kcal/mol
+  L:GLY310      -5.040 kcal/mol
+  L:GLY286      -5.022 kcal/mol
+  L:GLY280      -4.626 kcal/mol
+  L:GLY340      -4.521 kcal/mol
+  L:SER317      -2.740 kcal/mol
+  R:ALA217      -2.259 kcal/mol
+
+--- Estabilidade da trajetória ---
+=== Relatório de Estabilidade ===
+Trajetória total        : 200.0 ns
+Início fase estável     : 60.00 ns  (60000 ps)
+Duração fase estável    : 140.0 ns  (70% da trajetória)
+RMSD médio (estável)    : 0.3713 ± 0.0229 nm
+RMSD médio (global)     : 0.3711 ± 0.0362 nm
+Frames estáveis         : 14001 de 20001
+[OK] stable.xtc gerado com  frames
